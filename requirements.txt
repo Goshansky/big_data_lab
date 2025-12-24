@@ -1,0 +1,6 @@
+pandas>=2.0.0
+mysql-connector-python>=8.0.0
+cassandra-driver>=3.28.0
+pyspark==3.5.0
+kafka-python>=2.0.0
+
