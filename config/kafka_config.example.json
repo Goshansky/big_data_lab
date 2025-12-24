@@ -1,0 +1,8 @@
+{
+  "bootstrap_servers": "localhost:9092",
+  "topic": "customer-churn-topic",
+  "starting_offsets": "latest",
+  "save_to_parquet": false,
+  "output_path": "/tmp/churn_analysis"
+}
+
