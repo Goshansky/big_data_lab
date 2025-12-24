@@ -1,0 +1,223 @@
+services:
+  # MariaDB
+  mariadb:
+    image: mariadb:10.11
+    container_name: bigdata_mariadb
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: bigdata_lab
+      MYSQL_USER: bigdata
+      MYSQL_PASSWORD: bigdata123
+    ports:
+      - "3307:3306"  # Изменен внешний порт на 3307, чтобы избежать конфликта с локальным MariaDB
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - ./init-scripts:/docker-entrypoint-initdb.d
+    networks:
+      - bigdata_network
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Zookeeper для Kafka
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: bigdata_zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    networks:
+      - bigdata_network
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Kafka
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: bigdata_kafka
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,PLAINTEXT_INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_INTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT_INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    networks:
+      - bigdata_network
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Cassandra
+  cassandra:
+    image: cassandra:4.1
+    container_name: bigdata_cassandra
+    ports:
+      - "9042:9042"
+      - "7000:7000"
+      - "7001:7001"
+    environment:
+      CASSANDRA_CLUSTER_NAME: "BigData Cluster"
+      CASSANDRA_DC: "datacenter1"
+      CASSANDRA_RACK: "rack1"
+    volumes:
+      - cassandra_data:/var/lib/cassandra
+    networks:
+      - bigdata_network
+    healthcheck:
+      test: ["CMD-SHELL", "nodetool status | grep -E '^UN'"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Hadoop NameNode
+  hadoop-namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: bigdata_hadoop_namenode
+    environment:
+      - CLUSTER_NAME=bigdata
+    ports:
+      - "9870:9870"  # NameNode Web UI
+      - "9000:9000"  # HDFS
+    volumes:
+      - hadoop_namenode_data:/hadoop/dfs/name
+    networks:
+      - bigdata_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9870"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Hadoop DataNode
+  hadoop-datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: bigdata_hadoop_datanode
+    environment:
+      - SERVICE_PRECONDITION=hadoop-namenode:9870
+    ports:
+      - "9864:9864"  # DataNode Web UI
+    volumes:
+      - hadoop_datanode_data:/hadoop/dfs/data
+    depends_on:
+      - hadoop-namenode
+    networks:
+      - bigdata_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9864"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Kafka Topic Creator (создает топик при старте)
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: bigdata_kafka_init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - bigdata_network
+    command: |
+      bash -c "
+      echo 'Ожидание Kafka...'
+      sleep 10
+      kafka-topics --create --if-not-exists --topic customer-churn-topic --bootstrap-server kafka:29092 --partitions 1 --replication-factor 1 || true
+      echo 'Топик customer-churn-topic создан'
+      "
+
+  # Spark Master
+  spark-master:
+    image: bde2020/spark-master:3.2.0-hadoop3.2
+    container_name: bigdata_spark_master
+    environment:
+      - INIT_DAEMON_STEP=setup_spark
+    ports:
+      - "8080:8080"  # Spark Master Web UI
+      - "7077:7077"  # Spark Master
+    volumes:
+      - ./scripts:/opt/spark/work-dir/scripts
+      - ./data:/opt/spark/work-dir/data
+      - ./config:/opt/spark/work-dir/config
+    networks:
+      - bigdata_network
+    depends_on:
+      - kafka
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Spark Worker
+  spark-worker:
+    image: bde2020/spark-worker:3.2.0-hadoop3.2
+    container_name: bigdata_spark_worker
+    environment:
+      - SPARK_MASTER=spark://spark-master:7077
+      - SPARK_WORKER_MEMORY=2g
+      - SPARK_WORKER_CORES=2
+    ports:
+      - "8081:8081"  # Spark Worker Web UI
+    volumes:
+      - ./scripts:/opt/spark/work-dir/scripts
+      - ./data:/opt/spark/work-dir/data
+      - ./config:/opt/spark/work-dir/config
+    depends_on:
+      - spark-master
+    networks:
+      - bigdata_network
+
+  # Python приложение (для запуска скриптов)
+  python-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bigdata_python_app
+    volumes:
+      - ./scripts:/app/scripts
+      - ./data:/app/data
+      - ./config:/app/config
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+    networks:
+      - bigdata_network
+    environment:
+      - PYTHONUNBUFFERED=1
+    command: tail -f /dev/null  # Оставляем контейнер запущенным
+    restart: unless-stopped
+
+volumes:
+  mariadb_data:
+  kafka_data:
+  cassandra_data:
+  hadoop_namenode_data:
+  hadoop_datanode_data:
+
+networks:
+  bigdata_network:
+    driver: bridge
+
