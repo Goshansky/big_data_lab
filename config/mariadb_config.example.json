@@ -1,0 +1,9 @@
+{
+  "host": "localhost",
+  "port": 3306,
+  "database": "bigdata_lab",
+  "user": "root",
+  "password": "your_password_here",
+  "truncate_before_load": false
+}
+

@@ -1,0 +1,9 @@
+{
+  "host": "mariadb",
+  "port": 3306,
+  "database": "bigdata_lab",
+  "user": "bigdata",
+  "password": "bigdata123",
+  "truncate_before_load": false
+}
+
